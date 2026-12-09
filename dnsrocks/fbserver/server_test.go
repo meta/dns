@@ -17,6 +17,7 @@
 package fbserver
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -28,12 +29,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 
+	"github.com/facebook/dns/dnsrocks/db"
 	"github.com/facebook/dns/dnsrocks/dnsmetrics"
 	"github.com/facebook/dns/dnsrocks/dnsserver"
 	"github.com/facebook/dns/dnsrocks/dnsserver/stats"
+	"github.com/facebook/dns/dnsrocks/logger"
 	"github.com/facebook/dns/dnsrocks/testaid"
 )
 
@@ -63,11 +67,14 @@ func makeTestServerConfig(tcp, tls bool) ServerConfig {
 // returns a map of `network`/listening address.
 // network can be any of udp, tcp, tcp-tls
 func makeTestServer(t testing.TB, config ServerConfig) (map[string]string, *Server) {
+	return makeTestServerWithLogger(t, config, &dnsserver.DummyLogger{})
+}
+
+func makeTestServerWithLogger(t testing.TB, config ServerConfig, logger dnsserver.Logger) (map[string]string, *Server) {
 	var m = make(map[string]string)
-	logger := dnsserver.DummyLogger{}
 	stats := stats.DummyStats{}
 	metricsExporter, _ := dnsmetrics.NewMetricsServer(":0")
-	srv := NewServer(config, &logger, &stats, metricsExporter)
+	srv := NewServer(config, logger, &stats, metricsExporter)
 	numServers := int64(1) // UDP is always enabled
 	if config.TCP {
 		numServers++
@@ -284,6 +291,44 @@ func TestTLSDNSServerWithQueries(t *testing.T) {
 
 			cname := r.Answer[0].(*dns.CNAME).Target
 			require.Equal(t, tc.target, cname)
+		})
+	}
+}
+
+type protocolLogger struct {
+	dnsserver.DummyLogger
+	protocols chan string
+}
+
+func (l *protocolLogger) Log(ctx context.Context, state request.Request, _ *dns.Msg, _ *dns.EDNS0_SUBNET, _ *db.Location, _ int64) {
+	l.protocols <- logger.RequestProtocol(ctx, state)
+}
+
+func TestLoggedProtocol(t *testing.T) {
+	certfile := testaid.MkTestCert(t)
+	defer os.Remove(certfile)
+	config := makeTestServerConfig(true, true)
+	config.TLSConfig.CertFile = certfile
+	config.TLSConfig.KeyFile = certfile
+	l := &protocolLogger{protocols: make(chan string, 1)}
+	portMap, srv := makeTestServerWithLogger(t, config, l)
+	defer srv.Shutdown()
+
+	testCases := []struct {
+		net      string
+		expected string
+	}{
+		{net: "udp", expected: "UDP"},
+		{net: "tcp", expected: "TCP"},
+		{net: "tcp-tls", expected: "TLS1.3"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.net, func(t *testing.T) {
+			c := &dns.Client{Net: tc.net, TLSConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // self-signed test cert
+			m := new(dns.Msg).SetQuestion("foo2.example.com.", dns.TypeA)
+			_, _, err := c.Exchange(m, portMap[tc.net])
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, <-l.protocols)
 		})
 	}
 }

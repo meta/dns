@@ -17,8 +17,11 @@
 package logger
 
 import (
+	"crypto/tls"
 	"testing"
 
+	"github.com/coredns/coredns/plugin/test"
+	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 )
@@ -57,4 +60,43 @@ func TestCollectDNSFlags(t *testing.T) {
 	m.Rcode = 3
 	flagsAfter := CollectDNSFlags(m)
 	require.Equal(t, flagsBefore, flagsAfter)
+}
+
+type tlsWriter struct {
+	*test.ResponseWriter
+}
+
+func (tlsWriter) ConnectionState() *tls.ConnectionState {
+	return &tls.ConnectionState{Version: tls.VersionTLS13}
+}
+
+type wrapper struct {
+	dns.ResponseWriter
+}
+
+func TestRequestProtocol(t *testing.T) {
+	tcp := &test.ResponseWriter{TCP: true}
+	tlsConn := tlsWriter{tcp}
+	testCases := []struct {
+		name     string
+		conn     dns.ResponseWriter // passed to WithConnection
+		w        dns.ResponseWriter
+		expected string
+	}{
+		{name: "udp", w: &test.ResponseWriter{}, expected: "UDP"},
+		{name: "tcp", w: tcp, expected: "TCP"},
+		{name: "tcp wrapped", conn: tcp, w: &wrapper{tcp}, expected: "TCP"},
+		{name: "tls", conn: tlsConn, w: tlsConn, expected: "TLS1.3"},
+		{name: "tls wrapped", conn: tlsConn, w: &wrapper{tlsConn}, expected: "TLS1.3"},
+		{name: "tls without context", w: tlsConn, expected: "TCP"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if tc.conn != nil {
+				ctx = WithConnection(ctx, tc.conn)
+			}
+			require.Equal(t, tc.expected, RequestProtocol(ctx, request.Request{W: tc.w}))
+		})
+	}
 }

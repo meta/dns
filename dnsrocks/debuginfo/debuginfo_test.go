@@ -66,7 +66,7 @@ func TestWithoutECS(t *testing.T) {
 			infoSrc := makeInfoSrc()
 			time.Sleep(2 * time.Millisecond)
 			after := time.Now().UnixMilli()
-			info := infoSrc.GetInfo(state)
+			info := infoSrc.GetInfo(t.Context(), state)
 
 			// Check timestamp
 			require.True(t, info.Has("time"), "missing time key")
@@ -129,7 +129,7 @@ func TestWithECS(t *testing.T) {
 			req.Extra = []dns.RR{o}
 			state := request.Request{W: w, Req: req}
 
-			info := Generator(false)().GetInfo(state)
+			info := Generator(false)().GetInfo(t.Context(), state)
 
 			require.True(t, info.Has("time"), "missing time key")
 			require.Equal(t, "UDP", info.Get("protocol"), "wrong protocol")

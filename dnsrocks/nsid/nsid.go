@@ -46,7 +46,8 @@ func (h Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 	if opt := r.IsEdns0(); opt != nil {
 		for _, option := range opt.Option {
 			if option.Option() == dns.EDNS0NSID {
-				w = nsidResponseWriter{ResponseWriter: w, infoSrc: h.infoGen(), request: r}
+				info := h.infoGen().GetInfo(ctx, request.Request{W: w, Req: r})
+				w = nsidResponseWriter{ResponseWriter: w, nsid: hex.EncodeToString([]byte(info.Encode()))}
 				break
 			}
 		}
@@ -59,8 +60,7 @@ func (h Handler) Name() string { return "nsid" }
 
 type nsidResponseWriter struct {
 	dns.ResponseWriter
-	infoSrc debuginfo.InfoSrc
-	request *dns.Msg
+	nsid string
 }
 
 // WriteMsg overrides the implementation from w.ResponseWriter.
@@ -69,11 +69,9 @@ func (w nsidResponseWriter) WriteMsg(response *dns.Msg) error {
 	if opt == nil {
 		glog.Errorf("no EDNS for NSID")
 	} else {
-		state := request.Request{W: w, Req: w.request}
-		nsid := w.infoSrc.GetInfo(state).Encode()
 		opt.Option = append(opt.Option, &dns.EDNS0_NSID{
 			Code: dns.EDNS0NSID,
-			Nsid: hex.EncodeToString([]byte(nsid)),
+			Nsid: w.nsid,
 		})
 	}
 

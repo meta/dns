@@ -17,6 +17,7 @@
 package debuginfo
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -80,7 +81,7 @@ func (v *Values) Get(key string) string {
 type MockInfoSrc Values
 
 // GetInfo implements the [InfoSrc] interface.
-func (s *MockInfoSrc) GetInfo(request.Request) *Values {
+func (s *MockInfoSrc) GetInfo(context.Context, request.Request) *Values {
 	v := Values(*s)
 	return &v
 }

@@ -17,6 +17,7 @@
 package logger
 
 import (
+	"context"
 	"crypto/tls"
 	"strings"
 
@@ -65,13 +66,27 @@ type Config struct {
 	Category      string
 }
 
+type connectionKey struct{}
+
+// WithConnection records w's TLS connection state source in ctx, for use by
+// RequestProtocol.  It must be called with the dns.ResponseWriter provided by
+// the dns.Server, because wrappers that embed dns.ResponseWriter (e.g. the one
+// added by coredns's plugin.NextOrFailure) hide dns.ConnectionStater.
+func WithConnection(ctx context.Context, w dns.ResponseWriter) context.Context {
+	if stater, ok := w.(dns.ConnectionStater); ok {
+		return context.WithValue(ctx, connectionKey{}, stater)
+	}
+	return ctx
+}
+
 // RequestProtocol return a string version of the protocol (UDP, TCP or TLS)
-// TLS has its version appended if it is available (which should always be)
-func RequestProtocol(state request.Request) string {
+// TLS has its version appended if it is available (which should always be).
+// TLS is only detected if ctx was prepared by WithConnection.
+func RequestProtocol(ctx context.Context, state request.Request) string {
 	proto := state.Proto() // Protocol used
 	if proto == "tcp" {
 		var tls *tls.ConnectionState
-		if stater, ok := state.W.(dns.ConnectionStater); ok {
+		if stater, ok := ctx.Value(connectionKey{}).(dns.ConnectionStater); ok {
 			tls = stater.ConnectionState()
 		}
 		if tls != nil {

@@ -22,6 +22,8 @@ import (
 	"github.com/coredns/coredns/plugin"
 	"github.com/golang/glog"
 	"github.com/miekg/dns"
+
+	"github.com/facebook/dns/dnsrocks/logger"
 )
 
 // serveMux performs some validation checking and then starts serving the DNS
@@ -35,7 +37,7 @@ func (mux *serveMux) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 		dns.HandleFailed(w, req)
 		return
 	}
-	ctx := context.TODO()
+	ctx := logger.WithConnection(context.TODO(), w)
 	_, err := mux.defaultHandler.ServeDNS(ctx, w, req)
 	if err != nil {
 		glog.Errorf("%v", err)

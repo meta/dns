@@ -71,7 +71,7 @@ func (wh *Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 		rr.(*dns.TXT).Txt = []string{fmt.Sprintf("%s %s", key, value)}
 		return rr
 	}
-	info := wh.infoGen().GetInfo(state)
+	info := wh.infoGen().GetInfo(ctx, state)
 	for _, pair := range *info {
 		if len(pair.Val) > 0 {
 			m.Answer = append(m.Answer, mkTxt(pair.Key, pair.Val))
