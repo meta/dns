@@ -53,6 +53,9 @@ func NewMonitor(l net.Listener, t MonitorType, s *dnsmetrics.Stats) *Monitor {
 	}
 	m.initListenerStats("Accept", "Close", "Addr", "Read")
 	m.initConnectionStats("Accept", "Close")
+	if t == monitorTCPWithTLS {
+		m.initConnectionStats("Handshake", "HandshakeError", "HandshakeAlert", "NoQuery")
+	}
 	return m
 }
 

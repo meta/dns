@@ -18,9 +18,13 @@ package fbserver
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
+	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/facebook/dns/dnsrocks/dnsmetrics"
 )
@@ -104,6 +108,10 @@ type TLSConnectionMonitor struct {
 	connection    *tls.Conn
 	transportName MonitorType
 	stats         *dnsmetrics.Stats
+	// Only accessed by Read, which is never called concurrently.
+	handshakeAttempted bool
+	handshakeOK        atomic.Bool
+	receivedData       atomic.Bool
 }
 
 // NewTLSConnectionMonitor makes a new ConnectionMonitor from `net.Conn`.
@@ -125,9 +133,43 @@ func NewTLSConnectionMonitor(c net.Conn, transportName MonitorType, s *dnsmetric
 	return cm
 }
 
-// Read is a passthrough for `net.Conn.Read`
+// Read completes the handshake if necessary, recording its outcome, and then
+// calls `tls.Conn.Read`.
 func (cm *TLSConnectionMonitor) Read(b []byte) (int, error) {
-	return cm.connection.Read(b)
+	if !cm.handshakeAttempted {
+		cm.handshakeAttempted = true
+		if err := cm.connection.Handshake(); err != nil {
+			cm.recordHandshakeError(err)
+			return 0, err
+		}
+		cm.handshakeOK.Store(true)
+		cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "Handshake", true))
+	}
+	n, err := cm.connection.Read(b)
+	if n > 0 {
+		cm.receivedData.Store(true)
+	}
+	return n, err
+}
+
+// recordHandshakeError counts failed handshakes, and in particular those that
+// the client aborted by sending an alert.
+func (cm *TLSConnectionMonitor) recordHandshakeError(err error) {
+	cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "HandshakeError", true))
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "remote error" {
+		return
+	}
+	cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "HandshakeAlert", true))
+	// The alert's error string is "tls: <description>".
+	desc := strings.TrimPrefix(opErr.Err.Error(), "tls: ")
+	desc = strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return '_'
+	}, desc)
+	cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "HandshakeAlert."+desc, true))
 }
 
 // Write is a passthrough for `net.Conn.Write`
@@ -144,6 +186,9 @@ func (cm *TLSConnectionMonitor) Close() error {
 
 	cm.stats.IncrementCounterBy(formatConnectionMonitorStatName(cm.transportName, "Close", true), 1)
 	cm.stats.IncrementCounterBy(formatConnectionMonitorStatName(cm.transportName, "Count", false), -1)
+	if cm.handshakeOK.Load() && !cm.receivedData.Load() {
+		cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "NoQuery", true))
+	}
 
 	return nil
 }
