@@ -17,13 +17,12 @@
 package testaid
 
 import (
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -157,30 +156,18 @@ func CompileTestDBs(t testing.TB, data string) []TestDB {
 	}
 }
 
-func pemBlockForKey(priv any) *pem.Block {
-	switch k := priv.(type) {
-	case *rsa.PrivateKey:
-		return &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}
-	case *ecdsa.PrivateKey:
-		b, err := x509.MarshalECPrivateKey(k)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Unable to marshal ECDSA private key: %v", err)
-			os.Exit(2)
-		}
-		return &pem.Block{Type: "EC PRIVATE KEY", Bytes: b}
-	default:
-		return nil
-	}
-}
-
 // MkTestCert creates a temporary file PEM file and write it to disk. The file
-// contains both a private key and a cert.
+// contains both an RSA private key and a cert.
 // returns the file name where the cert/key were saved. The caller must delete
 // the file.
 func MkTestCert(t testing.TB) string {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.Nil(t, err)
+	return MkTestCertWithKey(t, privateKey)
+}
 
+// MkTestCertWithKey is like MkTestCert, but uses the provided private key.
+func MkTestCertWithKey(t testing.TB, privateKey crypto.Signer) string {
 	template := &x509.Certificate{
 		Version:      1,
 		SerialNumber: big.NewInt(1),
@@ -192,24 +179,24 @@ func MkTestCert(t testing.TB) string {
 		DNSNames:    []string{"localhost"},
 		IPAddresses: []net.IP{net.IPv6loopback, net.IPv4(127, 0, 0, 1)},
 	}
-	pemBytes, err := x509.CreateCertificate(rand.Reader, template, template, &privateKey.PublicKey, privateKey)
+	certBytes, err := x509.CreateCertificate(rand.Reader, template, template, privateKey.Public(), privateKey)
+	require.Nil(t, err)
+	keyBytes, err := x509.MarshalPKCS8PrivateKey(privateKey)
 	require.Nil(t, err)
 
 	tmpfile, err := os.CreateTemp("", "example")
 	require.Nil(t, err)
+	defer tmpfile.Close()
 
-	err = pem.Encode(tmpfile, &pem.Block{Type: "CERTIFICATE", Bytes: pemBytes})
-	if err != nil {
-		// Fail to write cert, delete the temp file and require.
-		os.Remove(tmpfile.Name())
-		require.Nil(t, err)
+	for _, block := range []*pem.Block{
+		{Type: "CERTIFICATE", Bytes: certBytes},
+		{Type: "PRIVATE KEY", Bytes: keyBytes},
+	} {
+		if err := pem.Encode(tmpfile, block); err != nil {
+			// Fail to write cert, delete the temp file and require.
+			os.Remove(tmpfile.Name())
+			require.Nil(t, err)
+		}
 	}
-	err = pem.Encode(tmpfile, pemBlockForKey(privateKey))
-	if err != nil {
-		// Fail to write cert, delete the temp file and require.
-		os.Remove(tmpfile.Name())
-		require.Nil(t, err)
-	}
-	tmpfile.Close()
 	return tmpfile.Name()
 }

@@ -131,11 +131,7 @@ func initSessionTicketKeys(ctx context.Context, config *tls.Config, keyConfig *S
 // TLSConfig.  If configured, the TLSConfig will periodically refresh its
 // session ticket keys for the lifetime of the context.
 func InitTLSConfig(ctx context.Context, conf *TLSConfig) (*tls.Config, error) {
-	var err error
-	var certs []tls.Certificate
-	var cert tls.Certificate
-	cert, err = LoadTLSCertFromFile(conf)
-	certs = []tls.Certificate{cert}
+	certs, err := LoadTLSCertsFromFiles(conf)
 	if err != nil {
 		return nil, err
 	}

@@ -18,9 +18,9 @@ package fbserver
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,7 +34,7 @@ import (
 
 type dotTLSAHandler struct {
 	dotTLSAPrefix string
-	rr            dns.TLSA
+	rrs           []dns.TLSA
 	ttl           uint32
 	Next          plugin.Handler
 }
@@ -42,7 +42,7 @@ type dotTLSAHandler struct {
 const defaultTLSATtl uint32 = 3600
 
 // newDotTLSA initialize a new dotTLSAHandler.
-// Given a certificate, create a Domain Issued Certificate (DANE-EE) with the
+// For each certificate, create a Domain Issued Certificate (DANE-EE) with the
 // SHA-256 of the SPKI: https://tools.ietf.org/html/rfc7671#section-5.1
 // Usage: 3 (DANE-EE), Selector: 1 (SPKI), Matching-Type: 1 (sha256)
 // FIXME: Currently, this is reloading the certs from disk and reparsing it
@@ -50,28 +50,35 @@ const defaultTLSATtl uint32 = 3600
 // While sub-optimal, it is not a big deal and may be easier to just leave it
 // like this.
 func newDotTLSA(tlsconfig *tlsc.TLSConfig) (*dotTLSAHandler, error) {
-	var cert tls.Certificate
-	var x509cert *x509.Certificate
-	var err error
 	dh := new(dotTLSAHandler)
 	if tlsconfig.DoTTLSATtl == 0 {
 		dh.ttl = defaultTLSATtl
 	} else {
 		dh.ttl = tlsconfig.DoTTLSATtl
 	}
-	if cert, err = tlsc.LoadTLSCertFromFile(tlsconfig); err != nil {
+	certs, err := tlsc.LoadTLSCertsFromFiles(tlsconfig)
+	if err != nil {
 		return nil, fmt.Errorf("loading certs from %v: %w", tlsconfig, err)
 	}
-	// cert.Certificate is an chain of one or more certificate, leaf first.
-	// https://golang.org/pkg/crypto/tls/#Certificate
-	// We only care about the Leaf.
-	if x509cert, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
-		return nil, fmt.Errorf("converting tls.Certificate to x509.Certificate %v: %w", cert, err)
+	for _, cert := range certs {
+		// cert.Certificate is an chain of one or more certificate, leaf first.
+		// https://golang.org/pkg/crypto/tls/#Certificate
+		// We only care about the Leaf.
+		x509cert, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			return nil, fmt.Errorf("converting tls.Certificate to x509.Certificate %v: %w", cert, err)
+		}
+		var rr dns.TLSA
+		if err := rr.Sign(3, 1, 1, x509cert); err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(dh.rrs, func(other dns.TLSA) bool { return other.Certificate == rr.Certificate }) {
+			dh.rrs = append(dh.rrs, rr)
+		}
 	}
 	dh.dotTLSAPrefix = "_" + strconv.Itoa(tlsconfig.Port) + "._tcp."
 	glog.Infof("dotTLSAHandler will match prefix: %s", dh.dotTLSAPrefix)
-	err = dh.rr.Sign(3, 1, 1, x509cert)
-	return dh, err
+	return dh, nil
 }
 
 // SetTTL allows setting the TTL of DoT TLSA records.
@@ -91,14 +98,16 @@ func (dh *dotTLSAHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r 
 	m.Compress = true
 	m.Authoritative = true
 	if state.QType() == dns.TypeTLSA {
-		var rr dns.RR = new(dns.TLSA)
-		rr.(*dns.TLSA).Hdr = dns.RR_Header{Name: r.Question[0].Name, Ttl: dh.ttl, Rrtype: dns.TypeTLSA, Class: state.QClass()}
-		rr.(*dns.TLSA).Usage = dh.rr.Usage
-		rr.(*dns.TLSA).Selector = dh.rr.Selector
-		rr.(*dns.TLSA).MatchingType = dh.rr.MatchingType
-		rr.(*dns.TLSA).Certificate = dh.rr.Certificate
-
-		m.Answer = []dns.RR{rr}
+		for _, tlsa := range dh.rrs {
+			rr := &dns.TLSA{
+				Hdr:          dns.RR_Header{Name: r.Question[0].Name, Ttl: dh.ttl, Rrtype: dns.TypeTLSA, Class: state.QClass()},
+				Usage:        tlsa.Usage,
+				Selector:     tlsa.Selector,
+				MatchingType: tlsa.MatchingType,
+				Certificate:  tlsa.Certificate,
+			}
+			m.Answer = append(m.Answer, rr)
+		}
 	}
 
 	state.SizeAndDo(m)

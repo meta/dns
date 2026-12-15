@@ -18,7 +18,12 @@ package fbserver
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"math"
@@ -302,6 +307,46 @@ type protocolLogger struct {
 
 func (l *protocolLogger) Log(ctx context.Context, state request.Request, _ *dns.Msg, _ *dns.EDNS0_SUBNET, _ *db.Location, _ int64) {
 	l.protocols <- logger.RequestProtocol(ctx, state)
+}
+
+// TestTLSCertificateSelection checks that each client is served the first
+// configured certificate that it supports.
+func TestTLSCertificateSelection(t *testing.T) {
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	mldsaFile := testaid.MkTestCertWithKey(t, mldsaKey)
+	defer os.Remove(mldsaFile)
+	ecFile := testaid.MkTestCertWithKey(t, ecKey)
+	defer os.Remove(ecFile)
+
+	config := makeTestServerConfig(false, true)
+	config.TLSConfig.CertFile = mldsaFile + "," + ecFile
+	config.TLSConfig.KeyFile = config.TLSConfig.CertFile
+	portMap, srv := makeTestServer(t, config)
+	defer srv.Shutdown()
+
+	testCases := []struct {
+		name       string
+		maxVersion uint16
+		expected   x509.PublicKeyAlgorithm
+	}{
+		{name: "TLS1.3", maxVersion: tls.VersionTLS13, expected: x509.MLDSA},
+		// ML-DSA is only defined for TLS 1.3.
+		{name: "TLS1.2", maxVersion: tls.VersionTLS12, expected: x509.ECDSA},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := tls.Dial("tcp", portMap["tcp-tls"], &tls.Config{
+				InsecureSkipVerify: true, //nolint:gosec // self-signed test cert
+				MaxVersion:         tc.maxVersion,
+			})
+			require.NoError(t, err)
+			defer conn.Close()
+			require.Equal(t, tc.expected, conn.ConnectionState().PeerCertificates[0].PublicKeyAlgorithm)
+		})
+	}
 }
 
 func TestLoggedProtocol(t *testing.T) {

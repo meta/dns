@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/facebook/dns/dnsrocks/dnsserver/test"
@@ -166,4 +167,29 @@ func TestDotTLSAHandlerGoodTypeGoodPrefix(t *testing.T) {
 			require.Equal(t, tc.ttl, rec.Msg.Answer[0].(*dns.TLSA).Hdr.Ttl, "Answer TTL does not match provided TTL")
 		}
 	}
+}
+
+// TestDotTLSAHandlerMultipleCerts tests that each certificate gets its own TLSA record.
+func TestDotTLSAHandlerMultipleCerts(t *testing.T) {
+	certfiles := []string{testaid.MkTestCert(t), testaid.MkTestCert(t)}
+	expected := make([]string, 0, len(certfiles))
+	for _, certfile := range certfiles {
+		defer os.Remove(certfile)
+		spkisum := sha256.Sum256(loadSPKIFromCert(t, certfile))
+		expected = append(expected, hex.EncodeToString(spkisum[:]))
+	}
+	joined := strings.Join(certfiles, ",")
+	dh, err := newDotTLSA(makeDotTLSAHandlerTLSConfig(joined, 1234))
+	require.NoError(t, err)
+
+	req := new(dns.Msg).SetQuestion("_1234._tcp.example.com.", dns.TypeTLSA)
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	_, err = dh.ServeDNS(t.Context(), rec, req)
+	require.NoError(t, err)
+
+	actual := make([]string, 0, len(rec.Msg.Answer))
+	for _, rr := range rec.Msg.Answer {
+		actual = append(actual, rr.(*dns.TLSA).Certificate)
+	}
+	require.Equal(t, expected, actual)
 }

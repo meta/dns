@@ -18,6 +18,8 @@ package tlsconfig
 
 import (
 	"crypto/tls"
+	"fmt"
+	"strings"
 )
 
 // SessionTicketKeysConfig contains the config for handling session resumption
@@ -28,7 +30,10 @@ type SessionTicketKeysConfig struct {
 
 // TLSConfig contains config for a given TLS Listener
 type TLSConfig struct {
-	Port              int
+	Port int
+	// CertFile and KeyFile are comma-separated lists of paths, paired by
+	// position, in order of preference.  Each client is served the first
+	// certificate that it supports.
 	CertFile          string
 	KeyFile           string
 	SessionTicketKeys SessionTicketKeysConfig
@@ -36,7 +41,19 @@ type TLSConfig struct {
 	DoTTLSATtl        uint32 // TTL of the TLSA record. Note that a value of 0 will make the record default to defaultTLSATtl
 }
 
-// LoadTLSCertFromFile loads TLS cert from the path specified in TLSConfig
-func LoadTLSCertFromFile(tlsConfig *TLSConfig) (cert tls.Certificate, err error) {
-	return tls.LoadX509KeyPair(tlsConfig.CertFile, tlsConfig.KeyFile)
+// LoadTLSCertsFromFiles loads the TLS certs from the paths specified in TLSConfig.
+func LoadTLSCertsFromFiles(tlsConfig *TLSConfig) ([]tls.Certificate, error) {
+	certFiles := strings.Split(tlsConfig.CertFile, ",")
+	keyFiles := strings.Split(tlsConfig.KeyFile, ",")
+	if len(certFiles) != len(keyFiles) {
+		return nil, fmt.Errorf("got %d cert files but %d key files", len(certFiles), len(keyFiles))
+	}
+	certs := make([]tls.Certificate, len(certFiles))
+	for i := range certFiles {
+		var err error
+		if certs[i], err = tls.LoadX509KeyPair(certFiles[i], keyFiles[i]); err != nil {
+			return nil, fmt.Errorf("loading %q and %q: %w", certFiles[i], keyFiles[i], err)
+		}
+	}
+	return certs, nil
 }

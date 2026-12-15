@@ -18,6 +18,10 @@ package tlsconfig
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"os"
 	"testing"
 	"time"
@@ -97,4 +101,26 @@ func TestCancellation(t *testing.T) {
 	cancel()
 	// Give the loop plenty of time to discover the cancellation.
 	time.Sleep(5 * time.Second)
+}
+
+// TestInitTLSConfigLoadsMultipleCerts tests that comma-separated cert and key
+// paths are loaded in order, and that mismatched lists are rejected.
+func TestInitTLSConfigLoadsMultipleCerts(t *testing.T) {
+	rsaFile := testaid.MkTestCert(t)
+	defer os.Remove(rsaFile)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	ecFile := testaid.MkTestCertWithKey(t, ecKey)
+	defer os.Remove(ecFile)
+
+	conf := &TLSConfig{CertFile: ecFile + "," + rsaFile, KeyFile: ecFile + "," + rsaFile}
+	tlsconfig, err := InitTLSConfig(t.Context(), conf)
+	require.NoError(t, err)
+	require.Len(t, tlsconfig.Certificates, 2)
+	require.IsType(t, &ecdsa.PrivateKey{}, tlsconfig.Certificates[0].PrivateKey)
+	require.IsType(t, &rsa.PrivateKey{}, tlsconfig.Certificates[1].PrivateKey)
+
+	conf.KeyFile = ecFile
+	_, err = InitTLSConfig(t.Context(), conf)
+	require.Error(t, err)
 }
