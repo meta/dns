@@ -103,6 +103,17 @@ func (cm *ConnectionMonitor) SetWriteDeadline(t time.Time) error {
 	return cm.connection.SetWriteDeadline(t)
 }
 
+// Counters for the outcome of TLS handshakes.
+const (
+	tlsHandshakeOK    = "tls.handshake.ok"
+	tlsHandshakeError = "tls.handshake.error"
+	// Handshakes aborted by an alert from the client, in total and by alert
+	// description (e.g. "tls.handshake.alert.bad_certificate").
+	tlsHandshakeAlert = "tls.handshake.alert"
+	// Connections that completed the handshake but closed without sending data.
+	tlsNoQuery = "tls.no_query"
+)
+
 // TLSConnectionMonitor is a wrapper around `tls.Conn` which serves to log per connection metrics.
 type TLSConnectionMonitor struct {
 	connection    *tls.Conn
@@ -143,7 +154,7 @@ func (cm *TLSConnectionMonitor) Read(b []byte) (int, error) {
 			return 0, err
 		}
 		cm.handshakeOK.Store(true)
-		cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "Handshake", true))
+		cm.stats.IncrementCounter(tlsHandshakeOK)
 	}
 	n, err := cm.connection.Read(b)
 	if n > 0 {
@@ -155,12 +166,12 @@ func (cm *TLSConnectionMonitor) Read(b []byte) (int, error) {
 // recordHandshakeError counts failed handshakes, and in particular those that
 // the client aborted by sending an alert.
 func (cm *TLSConnectionMonitor) recordHandshakeError(err error) {
-	cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "HandshakeError", true))
+	cm.stats.IncrementCounter(tlsHandshakeError)
 	var opErr *net.OpError
 	if !errors.As(err, &opErr) || opErr.Op != "remote error" {
 		return
 	}
-	cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "HandshakeAlert", true))
+	cm.stats.IncrementCounter(tlsHandshakeAlert)
 	// The alert's error string is "tls: <description>".
 	desc := strings.TrimPrefix(opErr.Err.Error(), "tls: ")
 	desc = strings.Map(func(r rune) rune {
@@ -169,7 +180,7 @@ func (cm *TLSConnectionMonitor) recordHandshakeError(err error) {
 		}
 		return '_'
 	}, desc)
-	cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "HandshakeAlert."+desc, true))
+	cm.stats.IncrementCounter(tlsHandshakeAlert + "." + desc)
 }
 
 // Write is a passthrough for `net.Conn.Write`
@@ -187,7 +198,7 @@ func (cm *TLSConnectionMonitor) Close() error {
 	cm.stats.IncrementCounterBy(formatConnectionMonitorStatName(cm.transportName, "Close", true), 1)
 	cm.stats.IncrementCounterBy(formatConnectionMonitorStatName(cm.transportName, "Count", false), -1)
 	if cm.handshakeOK.Load() && !cm.receivedData.Load() {
-		cm.stats.IncrementCounter(formatConnectionMonitorStatName(cm.transportName, "NoQuery", true))
+		cm.stats.IncrementCounter(tlsNoQuery)
 	}
 
 	return nil

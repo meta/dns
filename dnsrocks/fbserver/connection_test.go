@@ -67,11 +67,11 @@ func TestTLSHandshakeStats(t *testing.T) {
 				require.Error(t, err)
 			},
 			expected: map[string]int64{
-				"tcp-tls_connection_Handshake_calls":                      0,
-				"tcp-tls_connection_HandshakeError_calls":                 1,
-				"tcp-tls_connection_HandshakeAlert_calls":                 1,
-				"tcp-tls_connection_HandshakeAlert.bad_certificate_calls": 1,
-				"tcp-tls_connection_NoQuery_calls":                        0,
+				"tls.handshake.ok":                    0,
+				"tls.handshake.error":                 1,
+				"tls.handshake.alert":                 1,
+				"tls.handshake.alert.bad_certificate": 1,
+				"tls.no_query":                        0,
 			},
 		},
 		{
@@ -82,10 +82,10 @@ func TestTLSHandshakeStats(t *testing.T) {
 				conn.Close()
 			},
 			expected: map[string]int64{
-				"tcp-tls_connection_Handshake_calls":      0,
-				"tcp-tls_connection_HandshakeError_calls": 1,
-				"tcp-tls_connection_HandshakeAlert_calls": 0,
-				"tcp-tls_connection_NoQuery_calls":        0,
+				"tls.handshake.ok":    0,
+				"tls.handshake.error": 1,
+				"tls.handshake.alert": 0,
+				"tls.no_query":        0,
 			},
 		},
 		{
@@ -96,10 +96,10 @@ func TestTLSHandshakeStats(t *testing.T) {
 				conn.Close()
 			},
 			expected: map[string]int64{
-				"tcp-tls_connection_Handshake_calls":      1,
-				"tcp-tls_connection_HandshakeError_calls": 0,
-				"tcp-tls_connection_HandshakeAlert_calls": 0,
-				"tcp-tls_connection_NoQuery_calls":        1,
+				"tls.handshake.ok":    1,
+				"tls.handshake.error": 0,
+				"tls.handshake.alert": 0,
+				"tls.no_query":        1,
 			},
 		},
 		{
@@ -112,10 +112,10 @@ func TestTLSHandshakeStats(t *testing.T) {
 				conn.Close()
 			},
 			expected: map[string]int64{
-				"tcp-tls_connection_Handshake_calls":      1,
-				"tcp-tls_connection_HandshakeError_calls": 0,
-				"tcp-tls_connection_HandshakeAlert_calls": 0,
-				"tcp-tls_connection_NoQuery_calls":        0,
+				"tls.handshake.ok":    1,
+				"tls.handshake.error": 0,
+				"tls.handshake.alert": 0,
+				"tls.no_query":        0,
 			},
 		},
 	}
