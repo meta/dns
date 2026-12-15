@@ -181,6 +181,9 @@ func (srv *Server) initTLSServer(ctx context.Context, addr string, h dns.Handler
 	if err != nil {
 		return nil, fmt.Errorf("failed to init TLS config: %w", err)
 	}
+	if err := instrumentTLSConfig(tlsConf, s); err != nil {
+		return nil, fmt.Errorf("failed to instrument TLS config: %w", err)
+	}
 	// This listener is owned by [dns.Server], and will be closed by [dns.Server.Shutdown].
 	l, err := listenTLS(addr, srv.listenConf(), tlsConf, s) //nolint:contextcheck
 	if err != nil {
