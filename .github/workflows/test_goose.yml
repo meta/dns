@@ -3,6 +3,10 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      # The Codecov upload authenticates with a GitHub OIDC token.
+      id-token: write
     steps:
       - uses: actions/checkout@v2
         with:
@@ -15,6 +19,7 @@ jobs:
       - name: Test and coverage
         run: cd goose; go test -v ./... -coverprofile=coverage.txt -covermode=atomic ./...
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3
+        uses: codecov/codecov-action@v5
         with:
           working-directory: goose
+          use_oidc: true

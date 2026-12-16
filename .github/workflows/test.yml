@@ -3,6 +3,10 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      # The Codecov upload authenticates with a GitHub OIDC token.
+      id-token: write
     env:
       CGO_LDFLAGS_ALLOW: .*
       CGO_CFLAGS_ALLOW: .*
@@ -22,6 +26,7 @@ jobs:
       - name: Run coverage
         run: cd dnsrocks; go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3
+        uses: codecov/codecov-action@v5
         with:
           working-directory: dnsrocks
+          use_oidc: true

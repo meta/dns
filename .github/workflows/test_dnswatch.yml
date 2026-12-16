@@ -3,6 +3,10 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # The Codecov upload authenticates with a GitHub OIDC token.
+      id-token: write
     env:
       GO_LDFLAGS: -lbpf
       CGO_CFLAGS: -I /usr/include/bpf  -I /usr/include/pcap
@@ -41,6 +45,7 @@ jobs:
       - name: Test
         run: cd dnswatch; git submodule update --init --recursive;  make test
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3
+        uses: codecov/codecov-action@v5
         with:
           working-directory: dnswatch
+          use_oidc: true
