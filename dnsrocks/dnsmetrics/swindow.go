@@ -27,11 +27,10 @@ import (
 
 // slidingWindow defines a sliding window for use to count averages over time.
 type slidingWindow struct {
-	mutex          sync.RWMutex
-	sampleLifetime time.Duration
-	stats          []*welford.Stats
-	pointer        int
-	stopping       chan struct{}
+	mutex       sync.RWMutex
+	lastRefresh time.Time
+	stats       []*welford.Stats
+	pointer     int
 }
 
 type swindowStats struct {
@@ -41,20 +40,17 @@ type swindowStats struct {
 	count int64
 }
 
-func newWindow(sampleLifetime time.Duration) (*slidingWindow, error) {
-	if sampleLifetime == 0 {
-		return nil, errors.New("sliding window cannot be zero")
+func newSlidingWindow(sampleLifetime time.Duration) (*slidingWindow, error) {
+	if sampleLifetime <= 0 {
+		return nil, errors.New("sliding window must be positive")
 	}
 	// how many seconds of data we store
 	secs := int(math.Ceil(sampleLifetime.Seconds()))
 
 	sw := &slidingWindow{
-		sampleLifetime: sampleLifetime,
-		stats:          make([]*welford.Stats, secs),
-		stopping:       make(chan struct{}, 1),
+		lastRefresh: time.Now(),
+		stats:       make([]*welford.Stats, secs),
 	}
-	// for N seconds, we store 60 aggregates, which allows us to
-	// have a N-second 'lookback' with natural removal of 'outdated' samples
 	for i := range secs {
 		sw.stats[i] = welford.New()
 	}
@@ -62,37 +58,19 @@ func newWindow(sampleLifetime time.Duration) (*slidingWindow, error) {
 	return sw, nil
 }
 
-// newSlidingwindow creates a new slidingWindow and launches the cleaner coroutine
-func newSlidingWindow(sampleLifetime time.Duration) (*slidingWindow, error) {
-	w, err := newWindow(sampleLifetime)
-	if err != nil {
-		return nil, err
+// advance expires whole seconds on demand, without keeping a goroutine alive
+// for every window. The caller must hold sw.mutex.
+func (sw *slidingWindow) advance() {
+	elapsed := time.Since(sw.lastRefresh).Truncate(time.Second)
+	if elapsed <= 0 {
+		return
 	}
-	go w.cleaner()
-	return w, nil
-}
-
-// refresh moves pointer to next stat cell and resets this cell content
-func (sw *slidingWindow) refresh() {
-	sw.mutex.Lock()
-	sw.pointer++
-	if sw.pointer >= len(sw.stats) {
-		sw.pointer = 0
-	}
-	sw.stats[sw.pointer] = welford.New()
-
-	sw.mutex.Unlock()
-}
-
-func (sw *slidingWindow) cleaner() {
-	ticker := time.NewTicker(time.Second)
-	for {
-		select {
-		case <-ticker.C:
-			sw.refresh()
-		case <-sw.stopping:
-			return
-		}
+	sw.lastRefresh = sw.lastRefresh.Add(elapsed)
+	// After a long idle period a single pass clears every cell.
+	steps := min(int64(elapsed/time.Second), int64(len(sw.stats)))
+	for range steps {
+		sw.pointer = (sw.pointer + 1) % len(sw.stats)
+		sw.stats[sw.pointer] = welford.New()
 	}
 }
 
@@ -100,15 +78,17 @@ func (sw *slidingWindow) cleaner() {
 func (sw *slidingWindow) Add(v int64) {
 	sw.mutex.Lock()
 	defer sw.mutex.Unlock()
+	sw.advance()
 	for i := range len(sw.stats) {
 		sw.stats[i].Add(float64(v))
 	}
 }
 
-// Samples returns current samples from the sliding window
+// Stats returns current samples from the sliding window
 func (sw *slidingWindow) Stats() swindowStats {
 	sw.mutex.Lock()
 	defer sw.mutex.Unlock()
+	sw.advance()
 	// report data from last cell (the one that will be overwritten on next refresh)
 	// because it contains aggregates through last sampleLifetime seconds
 	oldest := sw.pointer + 1
