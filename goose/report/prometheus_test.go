@@ -14,6 +14,7 @@ limitations under the License.
 package report
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -28,17 +29,30 @@ import (
 func TestReportMetrics(t *testing.T) {
 	exportedMetrics := &stats.ExportedMetrics{Elapsed: 100 * time.Second, Processed: 1, Errors: 0, Latencies: []float64{1000, 2000, 3000}}
 	r := &PrometheusMetricsReporter{Addr: ":0"}
-	go func() {
-		_ = r.Initialize()
-	}()
-	time.Sleep(1 * time.Millisecond)
-	err := r.ReportMetrics(exportedMetrics)
-	require.NoError(t, err)
+	// A short run can finish before the HTTP server goroutine starts.
+	require.NoError(t, r.ReportMetrics(exportedMetrics))
 	requireMetricRegisteredAndHasExpectedValue(t, r.registry, "dns_goose_response_success", 1)
 	requireMetricRegisteredAndHasExpectedValue(t, r.registry, "dns_goose_response_error", 0)
 	requireMetricRegisteredAndHasExpectedValue(t, r.registry, "dns_goose_latency_max_us", 3)
 	requireMetricRegisteredAndHasExpectedValue(t, r.registry, "dns_goose_latency_min_us", 1)
 	requireMetricRegisteredAndHasExpectedValue(t, r.registry, "dns_goose_latency_avg_us", 2)
+}
+
+func TestConcurrentFirstReport(t *testing.T) {
+	r := &PrometheusMetricsReporter{}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = r.ReportMetrics(&stats.ExportedMetrics{Processed: 3, Latencies: []float64{1000, 2000, 3000}})
+		}()
+	}
+	close(start)
+	wg.Wait()
+	requireMetricRegisteredAndHasExpectedValue(t, r.registry, "dns_goose_response_success", 3)
 }
 
 func requireMetricRegisteredAndHasExpectedValue(t *testing.T, registry *prometheus.Registry, metricKey string, expectedValue float64) {
