@@ -410,6 +410,17 @@ func (h *FBDNSDB) Reload(s ReloadSignal) (err error) {
 		newPath = h.dbConfig.Path
 	}
 
+	// A reader acquired before the reload can still finish a cache miss
+	// afterwards. Give the new database its own cache so that late writes
+	// stay with the old reader.
+	var cache *lru.Cache[string, any]
+	if h.cacheConfig.Enabled {
+		cache, err = lru.New[string, any](h.cacheConfig.LRUSize)
+		if err != nil {
+			return err
+		}
+	}
+
 	var newDB *db.DB
 	newDB, err = h.dnsdb.Reload(newPath, h.dbConfig.ValidationKey, h.dbConfig.ReloadTimeout)
 	if err != nil {
@@ -425,10 +436,7 @@ func (h *FBDNSDB) Reload(s ReloadSignal) (err error) {
 	// if we didn't timeout and reloading finished without errors
 	h.dnsdb = newDB
 	h.dbConfig.Path = newPath
-
-	if h.cacheConfig.Enabled && h.lru != nil {
-		h.lru.Purge()
-	}
+	h.lru = cache
 
 	if err := h.cleanupSignalFile(s); err != nil {
 		return err
@@ -442,9 +450,16 @@ func (h *FBDNSDB) Reload(s ReloadSignal) (err error) {
 // providing a consistent view on the DB during a query.
 // The Reader must be `Close`d when not needed anymore.
 func (h *FBDNSDB) AcquireReader() (db.Reader, error) {
+	reader, _, err := h.acquireReaderAndCache()
+	return reader, err
+}
+
+// Snapshot both under the same lock so a query never spans cache generations.
+func (h *FBDNSDB) acquireReaderAndCache() (db.Reader, *lru.Cache[string, any], error) {
 	h.reloadMu.RLock()
 	defer h.reloadMu.RUnlock()
-	return db.NewReader(h.dnsdb)
+	reader, err := db.NewReader(h.dnsdb)
+	return reader, h.lru, err
 }
 
 // Close closes the database. It also takes care of closing the channel used
