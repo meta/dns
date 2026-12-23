@@ -16,6 +16,7 @@ package report
 import (
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/facebook/dns/goose/stats"
 
@@ -27,6 +28,7 @@ import (
 // PrometheusMetricsReporter contains the struct for the PrometheusMetricsReporter
 type PrometheusMetricsReporter struct {
 	Addr               string
+	metricsOnce        sync.Once
 	registry           *prometheus.Registry
 	successGauge       prometheus.Gauge
 	failedGauge        prometheus.Gauge
@@ -37,8 +39,9 @@ type PrometheusMetricsReporter struct {
 	avgLatencyGauge    prometheus.Gauge
 }
 
-// Initialize sets up  and starts the prometheus http server
-func (r *PrometheusMetricsReporter) Initialize() error {
+// The caller starts the HTTP server in a goroutine and can
+// already be reporting samples. Both paths must see the same gauges.
+func (r *PrometheusMetricsReporter) initMetrics() {
 	r.registry = prometheus.NewRegistry()
 	r.successGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "dns_goose",
@@ -83,7 +86,11 @@ func (r *PrometheusMetricsReporter) Initialize() error {
 	r.registry.MustRegister(r.medianLatencyGauge)
 	r.registry.MustRegister(r.minLatencyGauge)
 	r.registry.MustRegister(r.avgLatencyGauge)
+}
 
+// Initialize sets up and starts the Prometheus HTTP server.
+func (r *PrometheusMetricsReporter) Initialize() error {
+	r.metricsOnce.Do(r.initMetrics)
 	log.Infof("Starting prometheus metrics server at %q\n", r.Addr)
 	http.Handle("/metrics", promhttp.HandlerFor(
 		r.registry,
@@ -95,8 +102,9 @@ func (r *PrometheusMetricsReporter) Initialize() error {
 	return http.ListenAndServe(r.Addr, nil)
 }
 
-// ReportMetrics registers the metrics in fb303 for collection
+// ReportMetrics updates the gauges, even if the server has not started yet.
 func (r *PrometheusMetricsReporter) ReportMetrics(exportedMetrics *stats.ExportedMetrics) error {
+	r.metricsOnce.Do(r.initMetrics)
 	aggregatedLatencyStats := exportedMetrics.AggregateLatencies()
 	r.successGauge.Set(float64(exportedMetrics.Processed))
 	r.failedGauge.Set(float64(exportedMetrics.Errors))
