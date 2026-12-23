@@ -2250,6 +2250,50 @@ func TestHandlerCacheHit(t *testing.T) {
 	RRSliceMatch(t, firstAnswer, rec.Msg.Answer)
 }
 
+type reloadOnCacheMiss struct {
+	stats.Stats
+	reload func()
+}
+
+func (s *reloadOnCacheMiss) IncrementCounter(key string) {
+	s.Stats.IncrementCounter(key)
+	if key == "DNS_cache.missed" && s.reload != nil {
+		s.reload()
+		s.reload = nil
+	}
+}
+
+func TestCacheMissAcrossReload(t *testing.T) {
+	ctr := stats.NewCounters()
+	hook := &reloadOnCacheMiss{Stats: ctr}
+	th := createFBDNSDBWithCache(t, hook)
+	defer th.Close()
+	th.dbConfig.ReloadTimeout = 10 * time.Second
+
+	// Force the reload between acquiring the reader and caching its answer.
+	hook.reload = func() {
+		require.NoError(t, th.Reload(*NewPartialReloadSignal()))
+	}
+	query := func() {
+		req := new(dns.Msg)
+		req.SetQuestion("bar.example.com.", dns.TypeA)
+		rec := dnstest.NewRecorder(&test.ResponseWriter{})
+		rcode, err := th.ServeDNSWithRCODE(CreateTestContext(1), rec, req)
+		require.NoError(t, err)
+		require.Equal(t, dns.RcodeSuccess, rcode)
+		require.Len(t, rec.Msg.Answer, 1)
+	}
+
+	query()
+	require.Nil(t, hook.reload)
+	require.Empty(t, th.lru.Keys(), "a pre-reload reader populated the new cache")
+	query()
+	require.Len(t, th.lru.Keys(), 1)
+	require.Zero(t, ctr["DNS_cache.hit"])
+	query()
+	require.NotZero(t, ctr["DNS_cache.hit"])
+}
+
 func TestReloadPartial(t *testing.T) {
 	th := OpenDbForTesting(t, &testaid.TestRDB)
 	ctr := stats.NewCounters()
