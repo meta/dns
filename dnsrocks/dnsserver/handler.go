@@ -319,6 +319,31 @@ func (h *FBDNSDB) selectLocation(
 	return h.selectMapLocation(reader, packedQName, ecs, ip)
 }
 
+func (h *FBDNSDB) recordLocationStats(loc *db.Location) {
+	locID := loc.LocID
+	if string(locID) == emptyLoc {
+		h.stats.IncrementCounter("DNS_location.empty")
+		return
+	}
+
+	switch {
+	case loc.Mask > 0:
+		h.stats.IncrementCounter("DNS_location.ecs")
+	case string(locID) == defaultLoc2 || string(locID.Contents()) == defaultLocN:
+		h.stats.IncrementCounter("DNS_location.default")
+	case string(locID) == defaultFallbackLoc:
+		h.stats.IncrementCounter("DNS_location.fallback_default")
+	default:
+		h.stats.IncrementCounter("DNS_location.resolver")
+	}
+
+	if len(locID) == 2 {
+		h.stats.IncrementCounter("DNS_location.short")
+	} else {
+		h.stats.IncrementCounter("DNS_location.long")
+	}
+}
+
 // ServeDNSWithRCODE handles a dns query and with return the RCODE and eventual
 // error that happen during processing.
 func (h *FBDNSDB) ServeDNSWithRCODE(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
@@ -392,25 +417,7 @@ func (h *FBDNSDB) ServeDNSWithRCODE(ctx context.Context, w dns.ResponseWriter, r
 		return dns.RcodeServerFailure, nil
 	}
 
-	if string(loc.LocID) == emptyLoc {
-		h.stats.IncrementCounter("DNS_location.empty")
-	} else {
-		if loc.Mask > 0 {
-			h.stats.IncrementCounter("DNS_location.ecs")
-		} else if string(loc.LocID) == defaultLoc2 || string(loc.LocID) == defaultLocN {
-			h.stats.IncrementCounter("DNS_location.default")
-		} else if string(loc.LocID) == defaultFallbackLoc {
-			h.stats.IncrementCounter("DNS_location.fallback_default")
-		} else {
-			h.stats.IncrementCounter("DNS_location.resolver")
-		}
-
-		if len(loc.LocID) == 2 {
-			h.stats.IncrementCounter("DNS_location.short")
-		} else {
-			h.stats.IncrementCounter("DNS_location.long")
-		}
-	}
+	h.recordLocationStats(loc)
 
 	if h.cacheConfig.Enabled {
 		cacheKey = fmt.Sprintf("%d:%d:%d:%s", loc.LocID, state.QType(), state.QClass(), state.Name())

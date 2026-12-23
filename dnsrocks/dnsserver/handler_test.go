@@ -2039,6 +2039,52 @@ func TestEDNSComplianceUnknownOption(t *testing.T) {
 	}
 }
 
+func TestRecordLocationStats(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		loc  db.Location
+		want stats.Counters
+	}{
+		{
+			name: "long default",
+			loc:  db.Location{LocID: db.ID("\xff\x08@default")},
+			want: stats.Counters{"DNS_location.default": 1, "DNS_location.long": 1},
+		},
+		{
+			name: "short default",
+			loc:  db.Location{LocID: db.ID("\x00\x01")},
+			want: stats.Counters{"DNS_location.default": 1, "DNS_location.short": 1},
+		},
+		{
+			name: "fallback default",
+			loc:  db.Location{LocID: db.ID("\x00\x02")},
+			want: stats.Counters{"DNS_location.fallback_default": 1, "DNS_location.short": 1},
+		},
+		{
+			name: "empty",
+			loc:  db.Location{LocID: db.ZeroID},
+			want: stats.Counters{"DNS_location.empty": 1},
+		},
+		{
+			name: "ECS takes precedence over default",
+			loc:  db.Location{LocID: db.ID("\xff\x08@default"), Mask: 24},
+			want: stats.Counters{"DNS_location.ecs": 1, "DNS_location.long": 1},
+		},
+		{
+			name: "long resolver location",
+			loc:  db.Location{LocID: db.ID("\xff\x04alex")},
+			want: stats.Counters{"DNS_location.resolver": 1, "DNS_location.long": 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			counters := stats.NewCounters()
+			h := &FBDNSDB{stats: counters}
+			h.recordLocationStats(&tc.loc)
+			require.Equal(t, tc.want, counters)
+		})
+	}
+}
+
 func createFBDNSDBWithCache(t *testing.T, counters stats.Stats) (th *FBDNSDB) {
 	db := testaid.TestCDB
 	dbConfig := DBConfig{Path: db.Path, Driver: db.Driver, ReloadInterval: 10}
